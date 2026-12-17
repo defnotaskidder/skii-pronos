@@ -1,16 +1,18 @@
 // Do the match statistics seen so far (shots, shots on target, corners) say anything about the
 // goals still to come that the pre-match price, the score, the clock and the red cards do not?
 // Finished games replayed minute by minute with their real play-by-play (statpull.mjs → livestats.json).
-//   node --import ./lib-register.mjs livestats.mjs [fit|check|op|shape] [1x2] ['{"ahead1":0.95}']
+//   node --import ./lib-register.mjs livestats.mjs [fit|check|op|shape|rates] [1x2] ['{"chain":null}']
 // fit   (default): each side's goals after a check point against what the live model expected, by
 //        what it had produced by then; every candidate is fitted on half of the games (even ids)
 //        and scored on the other half (Poisson likelihood of the goals that followed).
-// check: the setting the site runs (LIVE_TUNE.shots in lib/model.js) through the site's own code:
+// check: the settings the site runs (LIVE_TUNE in lib/model.js) through the site's own code:
 //        every live market's log loss with and without the statistics, the readings they move,
 //        and the OP pick chosen with and without them.
 // op:    the OP live pick as a visitor would have seen it, every five minutes from the real
 //        kick-off times, with the statistics (the numbers on the card, OP_RECORD in lib/livecoupon.js).
 // shape: is the number of goals still to come spread like a Poisson count? (LIVE_TUNE.trials)
+// rates: each side's scoring rate minute by minute, by the time since the last goal, the goals
+//        already scored, the lead and the part of the game (LIVE_TUNE.chain).
 // check with other settings in JSON (LIVE_TUNE keys): those settings against the site's, both with
 // the statistics, over every live market.
 // "1x2" as a word: the pre-match read rebuilt from the three prices alone, without the goals
@@ -18,7 +20,7 @@
 import fs from "node:fs";
 import { liveAnalyse, fitGoals, LIVE_TUNE, goalShare } from "../../lib/model.js";
 import { liveMarkets, bestLivePicks } from "../../lib/livecoupon.js";
-import { won } from "./livelib.mjs";
+import { won, loadGames } from "./livelib.mjs";
 
 const MODE = process.argv[2] || "fit";
 const CHECKS = [15, 25, 35, "HT", 55, 65, 75, 80];
@@ -76,6 +78,7 @@ console.log(`games read ${raw} | usable ${games.length} (left out: ${JSON.string
 }
 
 const NOSTAT = { ...LIVE_TUNE, shots: null };
+const STATIC = { ...LIVE_TUNE, chain: null }; // one multiplier for the rest of the game (what the fit of the shots is measured against)
 const stOf = (l) => (l === 0 ? "level" : l === 1 ? "ahead1" : l > 1 ? "ahead2" : l === -1 ? "behind1" : "behind2");
 // One row per game, check point and side: what the live model expects it to score from here with
 // no statistics (`exp`; `base` is the same before the score multiplier), and what it scored.
@@ -112,7 +115,7 @@ if (MODE === "fit") {
   }
   const ratio = (rows) => { if (!rows.length) return "no rows"; const E = sum(rows, (r) => r.exp), A = sum(rows, (r) => r.act); const by = new Map(); for (const r of rows) by.set(r.g.id, (by.get(r.g.id) || 0) + (r.act - r.exp)); return `scored ${(A / E).toFixed(2)} of expected ±${(Math.sqrt(sum([...by.values()], (x) => x * x)) / E).toFixed(2)} (${rows.length} readings, ${by.size} games)`; };
   const band = (lo, hi) => `${lo < -50 ? "    " : (lo >= 0 ? "+" : "") + lo} to ${hi > 50 ? "   " : (hi >= 0 ? "+" : "") + hi}`;
-  console.log("\n-- goals a side scored after the check point against what the site's live model expected (all games)");
+  console.log("\n-- goals a side scored after the check point against one rate for the rest of the game (LIVE_TUNE's level / ahead / behind numbers; the site itself prices the rest of the game as a chain, see rates) (all games)");
   console.log("  by the score: " + [["2+ behind", (r) => r.lead <= -2], ["1 behind", (r) => r.lead === -1], ["level", (r) => r.lead === 0], ["1 ahead", (r) => r.lead === 1], ["2+ ahead", (r) => r.lead >= 2]].map(([n2, f]) => `${n2}: ${ratio(R.filter(f))}`).join(" | "));
   console.log("  by the minute: " + CHECKS.map((at) => `${at}: ${ratio(R.filter((r) => r.at === at)).replace(/ \(.*/, "")}`).join(" | "));
   console.log("  by the minute, both sides together, by the goals already scored: " + [[0, 0], [1, 1], [2, 2], [3, 9]].map(([lo, hi]) => `${lo}${hi > lo ? "+" : ""} goals: ` + [15, 35, "HT", 65, 80].map((at) => `${at} ${ratio(R.filter((r) => r.at === at && r.tot >= lo && r.tot <= hi)).replace(/ of expected| \(.*/g, "")}`).join(", ")).join(" | "));
@@ -199,9 +202,21 @@ if (MODE === "check" && OTHER) {
       for (const m of liveMarkets(ev, A)) { if (!mb.has(m.key)) continue; const y = won(m.key, g.hs, g.as) ? 1 : 0, la = l(m.p, y), lb = l(mb.get(m.key), y); n++; a += la; b += lb; by.set(g.id, (by.get(g.id) || 0) + la - lb);
         const lead = ev.home.score - ev.away.score, k = m.key === "X" && lead !== 0 ? "draw, a side leading" : (m.key === "1" && lead > 0) || (m.key === "2" && lead < 0) ? "the leader wins" : null;
         if (k) { const f = (fam[k] = fam[k] || { n: 0, y: 0, pa: 0, pb: 0 }); f.n++; f.y += y; f.pa += m.p; f.pb += mb.get(m.key); } }
+      const hs = ev.home.score, as = ev.away.score, kind = (k, pa, pb, y) => { const f = (fam[k] = fam[k] || { n: 0, y: 0, pa: 0, pb: 0, by: new Map() }); f.n++; f.y += y ? 1 : 0; f.pa += pa; f.pb += pb; f.by.set(g.id, (f.by.get(g.id) || 0) + (y ? 1 : 0) - pa); };
+      kind("no more goal", A.nextGoal.none, B.nextGoal.none, g.hs + g.as === hs + as);
+      if (A.overs.length >= 3 && B.overs.length >= 3) { // the three goal lines above the score are all priced
+        kind("exactly one more goal", A.overs[0].p - A.overs[1].p, B.overs[0].p - B.overs[1].p, g.hs + g.as === hs + as + 1);
+        kind("three or more goals to come", A.overs[2].p, B.overs[2].p, g.hs + g.as >= hs + as + 3);
+      }
+      kind("home scores again", A.teamOver.home.p, B.teamOver.home.p, g.hs > hs); kind("away scores again", A.teamOver.away.p, B.teamOver.away.p, g.as > as);
+      if (!(hs > 0 && as > 0)) kind("both score, still open", A.btts, B.btts, g.hs > 0 && g.as > 0);
+      if (hs === as) kind("level now, level at the end", A.probs.d, B.probs.d, g.hs === g.as);
+      if (hs !== as) kind(`${hs > as ? "home" : "away"} leads and wins`, hs > as ? A.probs.h : A.probs.a, hs > as ? B.probs.h : B.probs.a, hs > as ? g.hs > g.as : g.as > g.hs);
+      if (hs !== as) kind(`a side leads at ${at === "HT" ? "half-time" : at <= 45 ? "15-35'" : at <= 65 ? "55-65'" : "75-80'"} and wins`, hs > as ? A.probs.h : A.probs.a, hs > as ? B.probs.h : B.probs.a, hs > as ? g.hs > g.as : g.as > g.hs);
+      if (hs !== as) { const home = hs > as, fav = (g.pre.xg.home >= g.pre.xg.away) === home, big = Math.abs(hs - as) > 1; kind(`${fav ? "the favourite" : "the outsider"} leads by ${big ? "two or more" : "one"} and wins`, home ? A.probs.h : A.probs.a, home ? B.probs.h : B.probs.a, home ? g.hs > g.as : g.as > g.hs); }
     }
     const v = [...by.values()], d = sum(v, (x) => x) / n, se = Math.sqrt(sum(v, (x) => x * x)) / n;
-    console.log(`  ${name}: ${by.size} games | log loss candidate ${(a / n).toFixed(5)} | site ${(b / n).toFixed(5)} | change ${(d >= 0 ? "+" : "") + d.toFixed(5)} ±${se.toFixed(5)} (negative = better) | ` + Object.entries(fam).map(([k, f]) => `${k}: won ${(100 * f.y / f.n).toFixed(1)}%, site said ${(100 * f.pb / f.n).toFixed(1)}, candidate ${(100 * f.pa / f.n).toFixed(1)} (${f.n})`).join(" | "));
+    console.log(`  ${name}: ${by.size} games | log loss candidate ${(a / n).toFixed(5)} | site ${(b / n).toFixed(5)} | change ${(d >= 0 ? "+" : "") + d.toFixed(5)} ±${se.toFixed(5)} (negative = better) | ` + "\n      " + Object.entries(fam).map(([k, f]) => `${k}: happened ${(100 * f.y / f.n).toFixed(1)}%, site said ${(100 * f.pb / f.n).toFixed(1)}, candidate ${(100 * f.pa / f.n).toFixed(1)}${f.by ? ` (±${(100 * Math.sqrt(sum([...f.by.values()], (x) => x * x)) / f.n).toFixed(1)})` : ""}`).join("\n      "));
   }
   process.exit(0);
 }
@@ -253,7 +268,7 @@ if (MODE === "op") {
   for (const [name, set] of [["TEST half (the shots setting was fitted on the other half)", test], ["ALL games", games]]) {
     const list = set.map((g) => ({ g, kick: Date.parse(g.date) })).filter((x) => Number.isFinite(x.kick)).sort((a, b) => a.kick - b.kick), byId = new Map(list.map((x) => [x.g.id, x.g]));
     console.log(`\n-- ${name}: ${list.length} games, ${new Date(list[0].kick).toISOString().slice(0, 10)} to ${new Date(list[list.length - 1].kick).toISOString().slice(0, 10)}`);
-    for (const level of ["safe", "mid", "bold"]) for (const withStats of [true, false]) {
+    for (const level of ["safe", "mid", "bold"]) for (const withStats of process.argv.includes("both") ? [true, false] : [true]) { // "both": also without the statistics
       const shown = []; let lo = 0, moments = 0;
       for (let T = list[0].kick; T <= list[list.length - 1].kick + SPAN; T += STEP) {
         while (lo < list.length && list[lo].kick + SPAN < T) lo++;
@@ -303,4 +318,130 @@ if (MODE === "shape") {
   for (const n of [5, 6, 7, 8, 10, 12, 16, 24, 48]) { const a = gainOf(Tr, n), b = gainOf(Te, n); console.log(`  n ${String(n).padStart(2)}: train ${a.d >= 0 ? "+" : ""}${a.d.toFixed(2)} ±${a.se.toFixed(2)} | test ${b.d >= 0 ? "+" : ""}${b.d.toFixed(2)} ±${b.se.toFixed(2)}`); if (!best || a.d > best.d) best = { n, d: a.d }; }
   const n = best.n, p0 = (r) => (1 - Math.min(0.98, r.mu / n)) ** n;
   console.log(`  chosen on the train half: n ${n} | TEST half, "this side does not score again": Poisson ${cal(Te, (r) => Math.exp(-r.mu), (r) => (r.act === 0 ? 1 : 0))} | binomial ${cal(Te, p0, (r) => (r.act === 0 ? 1 : 0))}`);
+}
+
+// rates: how each side's scoring follows the score, minute by minute. Not "what a side one goal
+// down scores from here to the end" (that mixes what happens after the next goal), but the rate
+// WHILE it is one goal down: goals scored in each state over the time spent in it (time counted
+// on the goal clock and weighted by the side's pre-match rate and the red cards).
+if (MODE === "rates") {
+  const STATES = ["b2", "b1", "level", "a1", "a2"], st = (l) => (l <= -2 ? "b2" : l === -1 ? "b1" : l === 0 ? "level" : l === 1 ? "a1" : "a2");
+  const shareOf = (e) => goalShare(Math.min(e.m.base + (e.m.add || 0), e.p === 1 ? 50 : 98), e.p);
+  // per game: exposure and goals by state and part of the game (first half / second half)
+  const tally = (g) => {
+    const E = {}, G = {}; const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
+    let hs = 0, as = 0, rh = 0, ra = 0, at = 0;
+    const span = (to) => { // time from `at` to `to`, cut at half-time (0.445)
+      for (const [a, b, part] of [[at, Math.min(to, 0.445), "1"], [Math.max(at, 0.445), to, "2"]]) { if (b <= a) continue; add(E, st(hs - as) + part, g.pre.xg.home * (b - a) * 0.72 ** rh * 1.22 ** ra); add(E, st(as - hs) + part, g.pre.xg.away * (b - a) * 0.72 ** ra * 1.22 ** rh); }
+      at = Math.max(at, to);
+    };
+    for (const e of g.list) {
+      const s2 = shareOf(e); span(s2);
+      if (e.g) { const part = s2 <= 0.445 && e.p === 1 ? "1" : "2"; if (e.side === "h") { add(G, st(hs - as) + part, 1); hs++; } else { add(G, st(as - hs) + part, 1); as++; } }
+      else if (e.side === "h") rh++; else ra++;
+    }
+    span(1);
+    return { E, G };
+  };
+  const sets = { "set (b) train": train, "set (b) test": test };
+  try { const { games: old } = loadGames(); const seen = new Set(games.map((g) => String(g.id))); const rest = old.filter((g) => g.kind !== "model" && !seen.has(String(g.id))); sets["set (a), games not in (b), train"] = rest.filter(isTrain); sets["set (a), games not in (b), test"] = rest.filter((g) => !isTrain(g)); } catch (e) { console.log("set (a) not read:", e.message); }
+  const total = {};
+  for (const [name, set] of Object.entries(sets)) {
+    const per = set.map(tally), line = (part) => STATES.map((k) => { const keys = part ? [k + part] : [k + "1", k + "2"]; const E = sum(per, (t) => sum(keys, (q) => t.E[q] || 0)), G = sum(per, (t) => sum(keys, (q) => t.G[q] || 0)); const se = Math.sqrt(sum(per, (t) => (sum(keys, (q) => (t.G[q] || 0) - (G / E) * (t.E[q] || 0))) ** 2)) / E; return `${k} ×${(G / E).toFixed(2)} ±${se.toFixed(2)}`; }).join(" | ");
+    console.log(`${name} (${set.length} games): ${line(null)}\n    first half:  ${line("1")}\n    second half: ${line("2")}`);
+    if (/train/.test(name)) for (const t of per) for (const k of Object.keys(t.E)) { total[k] = total[k] || { E: 0, G: 0 }; total[k].E += t.E[k]; total[k].G += t.G[k] || 0; }
+  }
+  { // the scoring rate by the time since the last goal of either side (minute by minute, set (b), all games)
+    const W = [["no goal yet", -1, -1], ["0-2 min after a goal", 0, 2], ["2-5", 2, 5], ["5-10", 5, 10], ["10-20", 10, 20], ["20-40", 20, 40], ["40+", 40, 999]];
+    const E = W.map(() => 0), G = W.map(() => 0), perGame = [];
+    const win = (since) => (since === null ? 0 : W.findIndex(([, a, b], i) => i > 0 && since >= a && since < b));
+    const abs = (p, m) => (p === 1 ? m : 60 + m); // one running clock: the second half starts at "105" so the break never counts as 0-2 minutes
+    for (const g of games) {
+      const e0 = W.map(() => 0), g0 = W.map(() => 0);
+      const goals = g.list.filter((e) => e.g).map((e) => ({ t: abs(e.p, e.m.base + (e.m.add || 0)), side: e.side }));
+      const reds = g.list.filter((e) => !e.g).map((e) => ({ t: abs(e.p, e.m.base + (e.m.add || 0)), side: e.side }));
+      for (const [p, from, to] of [[1, 0, 50], [2, 45, 98]]) for (let m = from; m < to; m++) {
+        const t = abs(p, m), ds = goalShare(m + 1, p) - goalShare(m, p);
+        if (ds <= 0) continue;
+        const last = goals.filter((x) => x.t <= t).pop(), since = last ? t - last.t : null;
+        const rh = reds.filter((x) => x.t <= t && x.side === "h").length, ra = reds.filter((x) => x.t <= t && x.side === "a").length;
+        e0[win(since)] += (g.pre.xg.home * 0.72 ** rh * 1.22 ** ra + g.pre.xg.away * 0.72 ** ra * 1.22 ** rh) * ds;
+      }
+      goals.forEach((x, i) => { const prev = goals[i - 1]; g0[win(prev ? Math.max(0, x.t - prev.t) : null)]++; });
+      perGame.push({ e0, g0 }); e0.forEach((v, i) => { E[i] += v; }); g0.forEach((v, i) => { G[i] += v; });
+    }
+    console.log("scoring rate by the time since the last goal of either side (1 = the pre-match rate on the goal clock), set (b):");
+    W.forEach(([name], i) => { const r = G[i] / E[i], se = Math.sqrt(sum(perGame, (t) => (t.g0[i] - r * t.e0[i]) ** 2)) / E[i]; console.log(`  ${name.padEnd(22)} ×${r.toFixed(2)} ±${se.toFixed(2)}  (${G[i]} goals)`); });
+  }
+  { // the rate while the ball is in play (the two minutes after a goal left out), by the goals already scored in the game and the side's lead
+    const cellOf = (T, l) => `${Math.min(T, 3)}:${st(l)}`, CELLS = ["0:level", "1:b1", "1:a1", "2:b2", "2:level", "2:a2", "3:b2", "3:b1", "3:level", "3:a1", "3:a2"];
+    const abs = (p, m) => (p === 1 ? m : 60 + m);
+    const PHASES = [["0-30'", 1, 0, 30], ["30'-HT", 1, 30, 99], ["45-60'", 2, 45, 60], ["60-75'", 2, 60, 75], ["75'-end", 2, 75, 999]], phaseOf = (p, m) => PHASES.findIndex(([, pp, a, b]) => pp === p && m >= a && m < b);
+    const tallyCells = (g, byPhase = false) => {
+      const E = {}, G = {}; let dead = 0, deadGoals = 0;
+      const evs = g.list.map((e) => ({ ...e, t: abs(e.p, e.m.base + (e.m.add || 0)) }));
+      const goals = evs.filter((e) => e.g);
+      for (const [p, from, to] of [[1, 0, 50], [2, 45, 98]]) for (let m = from; m < to; m++) {
+        const t = abs(p, m), ds = goalShare(m + 1, p) - goalShare(m, p);
+        if (ds <= 0) continue;
+        const past = evs.filter((x) => x.t <= t), pg = past.filter((x) => x.g), last = pg[pg.length - 1];
+        const hs = pg.filter((x) => x.side === "h").length, as = pg.length - hs, rh = past.filter((x) => !x.g && x.side === "h").length, ra = past.filter((x) => !x.g && x.side === "a").length;
+        const eh = g.pre.xg.home * ds * 0.72 ** rh * 1.22 ** ra, ea = g.pre.xg.away * ds * 0.72 ** ra * 1.22 ** rh;
+        if (last && t - last.t < 2) { dead += eh + ea; continue; }
+        const pre = byPhase ? phaseOf(p, m) + "|" : "";
+        E[pre + cellOf(hs + as, hs - as)] = (E[pre + cellOf(hs + as, hs - as)] || 0) + eh; E[pre + cellOf(hs + as, as - hs)] = (E[pre + cellOf(hs + as, as - hs)] || 0) + ea;
+      }
+      goals.forEach((x, i) => { const before = goals.slice(0, i), hs = before.filter((y) => y.side === "h").length, as = before.length - hs, prev = before[before.length - 1];
+        if (prev && x.t - prev.t < 2) { deadGoals++; return; }
+        const c = (byPhase ? phaseOf(x.p, Math.min(x.m.base + (x.m.add || 0), x.p === 1 ? 49 : 97)) + "|" : "") + cellOf(hs + as, x.side === "h" ? hs - as : as - hs); G[c] = (G[c] || 0) + 1; });
+      return { E, G, dead, deadGoals };
+    };
+    const table = (set) => { const per = set.map(tallyCells), out = {}; for (const c of CELLS) { const E = sum(per, (t) => t.E[c] || 0), G = sum(per, (t) => t.G[c] || 0), r = G / E; out[c] = { r, se: Math.sqrt(sum(per, (t) => ((t.G[c] || 0) - r * (t.E[c] || 0)) ** 2)) / E, G }; } out.dead = sum(per, (t) => t.deadGoals) / sum(per, (t) => t.dead); return out; };
+    const tabs = Object.entries(sets).map(([name, set]) => [name, table(set)]);
+    console.log("rate while the ball is in play, by goals already scored in the game : the side's lead (the two minutes after a goal left out):");
+    for (const c of CELLS) console.log(`  ${c.padEnd(9)} ` + tabs.map(([name, t]) => `${name.replace("set ", "").replace(", games not in (b),", " only")}: ×${t[c].r.toFixed(2)} ±${t[c].se.toFixed(2)}`).join(" | "));
+    console.log("  in the two minutes after a goal: " + tabs.map(([name, t]) => `×${t.dead.toFixed(2)}`).join(" | "));
+    const six = (set, phases = null) => { // rate = zero before the first goal; after it, open × (b2 | b1 | 1 | a1 | a2) by the side's lead; `phases`: only those parts of the game
+      const per = set.map((g) => tallyCells(g, !!phases)), E = {}, G = {}, keys = (c) => (phases ? phases.map((p) => p + "|" + c) : [c]); for (const c of CELLS) { E[c] = sum(per, (t) => sum(keys(c), (k) => t.E[k] || 0)); G[c] = sum(per, (t) => sum(keys(c), (k) => t.G[k] || 0)); }
+      const L = { b2: 1, b1: 1, level: 1, a1: 1, a2: 1 }, after = CELLS.filter((c) => !c.startsWith("0:")), lead = (c) => c.split(":")[1]; let open = 1;
+      for (let it = 0; it < 50; it++) { open = sum(after, (c) => G[c]) / sum(after, (c) => E[c] * L[lead(c)]); for (const k of ["b2", "b1", "a1", "a2"]) { const cs = after.filter((c) => lead(c) === k); L[k] = sum(cs, (c) => G[c]) / (open * sum(cs, (c) => E[c])); } }
+      const r2 = (x) => Math.round(x * 100) / 100;
+      return { zero: r2(G["0:level"] / E["0:level"]), open: r2(open), b2: r2(L.b2), b1: r2(L.b1), a1: r2(L.a1), a2: r2(L.a2) };
+    };
+    { // by part of the game: before the first goal, level after a goal, behind, ahead (set (b), each half of the games)
+      const groups = [["0-0", (c) => c === "0:level"], ["level after a goal", (c) => /^[123]:level$/.test(c)], ["behind", (c) => /:b[12]$/.test(c)], ["ahead", (c) => /:a[12]$/.test(c)]];
+      for (const [name, set] of [["set (b) train", train], ["set (b) test", test], ["set (b) all", games]]) {
+        const per = set.map((g) => tallyCells(g, true));
+        console.log(`  by part of the game, ${name}:`);
+        PHASES.forEach(([ph], pi) => console.log(`    ${ph.padEnd(8)} ` + groups.map(([gn, f]) => { const keys = CELLS.filter(f).map((c) => pi + "|" + c); const E = sum(per, (t) => sum(keys, (k) => t.E[k] || 0)), G = sum(per, (t) => sum(keys, (k) => t.G[k] || 0)), r = G / E; return `${gn} ×${r.toFixed(2)} ±${(Math.sqrt(sum(per, (t) => sum(keys, (k) => (t.G[k] || 0) - r * (t.E[k] || 0)) ** 2)) / E).toFixed(2)}`; }).join(" | ")));
+      }
+    }
+    { // the lead effect by who the side is: the stronger or the weaker of the two before kick-off (set (b))
+      const who = (g) => { const E = {}, G = {}; const evs = g.list.map((e) => ({ ...e, t: abs(e.p, e.m.base + (e.m.add || 0)) })), goals = evs.filter((e) => e.g), strong = g.pre.xg.home >= g.pre.xg.away ? "h" : "a";
+        const key = (side, l, late) => `${side === strong ? "stronger" : "weaker"} ${l < 0 ? "behind" : l > 0 ? "ahead" : "level"} ${late ? "60'+" : "before 60'"}`;
+        for (const [p, from, to] of [[1, 0, 50], [2, 45, 98]]) for (let m = from; m < to; m++) {
+          const t = abs(p, m), ds = goalShare(m + 1, p) - goalShare(m, p); if (ds <= 0) continue;
+          const past = evs.filter((x) => x.t <= t), pg = past.filter((x) => x.g), last = pg[pg.length - 1]; if (last && t - last.t < 2) continue;
+          const hs = pg.filter((x) => x.side === "h").length, as = pg.length - hs, rh = past.filter((x) => !x.g && x.side === "h").length, ra = past.filter((x) => !x.g && x.side === "a").length, late = p === 2 && m >= 60;
+          const kh = key("h", hs - as, late), ka = key("a", as - hs, late); E[kh] = (E[kh] || 0) + g.pre.xg.home * ds * 0.72 ** rh * 1.22 ** ra; E[ka] = (E[ka] || 0) + g.pre.xg.away * ds * 0.72 ** ra * 1.22 ** rh;
+        }
+        goals.forEach((x, i) => { const before = goals.slice(0, i), hs = before.filter((y) => y.side === "h").length, as = before.length - hs, prev = before[before.length - 1]; if (prev && x.t - prev.t < 2) return; const k = key(x.side, x.side === "h" ? hs - as : as - hs, x.p === 2 && x.m.base >= 60); G[k] = (G[k] || 0) + 1; });
+        return { E, G };
+      };
+      for (const [name, set] of [["train", train], ["test", test], ["all", games]]) { const per = set.map(who), keys = [...new Set(per.flatMap((t) => Object.keys(t.E)))].sort();
+        console.log(`  by who the side is, set (b) ${name}: ` + keys.map((k) => { const E = sum(per, (t) => t.E[k] || 0), G = sum(per, (t) => t.G[k] || 0), r = G / E; return `${k} ×${r.toFixed(2)} ±${(Math.sqrt(sum(per, (t) => ((t.G[k] || 0) - r * (t.E[k] || 0)) ** 2)) / E).toFixed(2)}`; }).join(" | ")); }
+    }
+    for (const [name, set] of Object.entries(sets)) console.log(`  in six numbers, ${name}: ${JSON.stringify(six(set))}`);
+    const bothTrain = Object.entries(sets).filter(([n]) => /train/.test(n)).flatMap(([, v]) => v);
+    console.log("  in six numbers, both train halves together: " + JSON.stringify(six(bothTrain)));
+    for (const [cut, early, late] of [["60'", [0, 1, 2], [3, 4]], ["75'", [0, 1, 2, 3], [4]]]) {
+      console.log(`  early and late, cut at ${cut}: set (b) train ${JSON.stringify(six(train, early))} then ${JSON.stringify(six(train, late))} | set (b) test ${JSON.stringify(six(test, early))} then ${JSON.stringify(six(test, late))}`);
+      console.log(`    both train halves together, for LIVE_TUNE.chain (cut at ${cut}): "early": ${JSON.stringify(six(bothTrain, early))}, "late": ${JSON.stringify(six(bothTrain, late))}`);
+    }
+    const pooled = table([...Object.entries(sets).filter(([n]) => /train/.test(n)).flatMap(([, v]) => v)]);
+    console.log("  both train halves together, for LIVE_TUNE.chain: " + JSON.stringify(Object.fromEntries(CELLS.map((c) => [c, Math.round(pooled[c].r * 100) / 100]))));
+  }
+  const all = (k) => ({ E: (total[k + "1"]?.E || 0) + (total[k + "2"]?.E || 0), G: (total[k + "1"]?.G || 0) + (total[k + "2"]?.G || 0) });
+  console.log("both train halves together: " + STATES.map((k) => `${k} ×${(all(k).G / all(k).E).toFixed(3)}`).join(" | "));
+  console.log("  for lib/model.js LIVE_TUNE.chain: { " + STATES.map((k) => `${k}: ${(all(k).G / all(k).E).toFixed(2)}`).join(", ") + " }");
 }
