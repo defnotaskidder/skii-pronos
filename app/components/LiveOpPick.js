@@ -53,9 +53,10 @@ function reasons(l, t, lang) {
   else if (l.key === "BTTS_Y") out.push(f.missing === "both" ? t("Both sides still have to score: the engine expects {x} more goals.", { x: xg(f.xgLeft) }) : t("{team} still have to score.", { team: f.missing === "home" ? l.home : l.away }));
   else if (l.key === "BTTS_N") out.push(f.blank === "both" ? t("Neither side has scored: wins unless both do.", {}) : t("{team} have not scored: wins if it stays that way.", { team: f.blank === "home" ? l.home : l.away }));
   if (f.pre !== undefined) out.push(t("Before kick-off, the bookmaker's odds gave this bet {x}%.", { x: Math.round(f.pre * 100) }));
+  if (f.shots) out.push(t("Shots so far: {home} {h}, {away} {a}. They are counted in the chance.", { home: l.home, h: f.shots.home, away: l.away, a: f.shots.away }));
   if (f.reds > 0) out.push(t("A red card has been shown: it is counted in the chance."));
   if (l.floor !== undefined && l.floor < l.p - 0.004) out.push(t("If the engine's goal rates were 15% off, the chance would still be {x}% or more.", { x: Math.floor(l.floor * 100) }));
-  return out.slice(0, 3);
+  return out.slice(0, 4);
 }
 
 // The OP cote 2: a coupon of two or three priced favourites among the next games.

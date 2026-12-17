@@ -314,6 +314,7 @@ function LiveTab({ data }) {
           {live.btts !== undefined && <div className="kv" style={{ marginTop: 10 }}><span>{t("Both teams score (final)")}</span><b>{pct(live.btts)}</b></div>}
           {live.toOT !== undefined && live.toOT < 1 && <div className="kv" style={{ marginTop: 10 }}><span>{t("Goes to overtime (final)")}</span><b>{pct(live.toOT)}</b></div>}
           <div className="kv"><span>{ev.sport === "football" ? t("Points still expected") : t("Goals still expected")}</span><b className="num">{live.remainingXg.home} – {live.remainingXg.away}</b></div>
+          {ev.sport === "soccer" && <p className="muted" style={{ fontSize: 12.5, margin: "8px 0 0" }}>{live.shots ? t("Counted: score, minute, red cards and shots ({h} – {a}).", { h: live.shots.home, a: live.shots.away }) : t("Counted: score, minute and red cards (no shot count for this game).")}</p>}
         </section>
       )}
       {Object.keys(stats || {}).length > 0 && (
