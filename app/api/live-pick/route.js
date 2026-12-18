@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { analysedBoard, remember } from "../../../lib/board";
 import { bestLivePicks, OP_LEVELS, OP_RECORD } from "../../../lib/livecoupon";
-import { bookPicks, extraLive, sameTeam } from "../../../lib/morelive";
+import { bookAgrees, bookPicks, extraLive, withRealPrices } from "../../../lib/morelive";
 
 export const maxDuration = 60;
 
@@ -13,6 +13,9 @@ export const maxDuration = 60;
 //   real, read a few minutes ago (never used once the reading is 15 minutes old, nor once the
 //   score has moved since: the scores come fresh from the open feeds, lib/openlive.js).
 //   ?level=safe|mid|bold     the estimated-odds band (≈1.25+, ≈1.50+, ≈2.00+)
+//   ?level=ultimate          the best of the best (lib/livecoupon.js OP_LEVELS): the engine's own
+//                            games only, every check passed, and never a bet the bookmaker's real
+//                            in-play price contradicts; nothing when no game passes
 //   ?exclude=id,id           games to leave out ("another one")
 export async function GET(request) {
   const sp = request.nextUrl.searchParams;
@@ -21,18 +24,16 @@ export async function GET(request) {
   try {
     const out = await remember(`livepick:${level}:${exclude.join(",")}`, 20e3, async () => {
       const rows = await analysedBoard(2);
-      const own = bestLivePicks(rows, { level, exclude, max: 4 });
+      const ultimate = level === "ultimate";
+      const own = bestLivePicks(rows, { level, exclude, max: ultimate ? 8 : 4 });
       // fresh scores joined to the priced reading: a game whose score moved since the prices were read has no markets left
       const x = await extraLive(rows.map((r) => r.ev)).catch(() => ({ games: [], pricesAt: null }));
       const extra = x.games;
       // a game of the main feed the bookmaker also prices in play: the real price of the engine's
       // bet goes beside its estimate (same score as when the prices were read, else it says nothing)
-      for (const p of own.picks) {
-        const k = (x.known || []).find((g) => `${g.hs}-${g.as}` === p.live?.score && (sameTeam(g.home, p.home) >= 1 || sameTeam(g.away, p.away) >= 1));
-        const m = k?.markets.find((y) => y.key === p.key);
-        if (m) p.real = { odds: m.odds, at: x.pricesAt ? new Date(x.pricesAt).toISOString() : null };
-      }
-      const book = bookPicks(extra, { band: OP_LEVELS[level], level, exclude, at: x.pricesAt });
+      withRealPrices(own.picks, x);
+      if (ultimate) own.picks = own.picks.filter(bookAgrees);
+      const book = ultimate ? { picks: [], eligible: 0 } : bookPicks(extra, { band: OP_LEVELS[level], level, exclude, at: x.pricesAt });
       // likeliest first (to the point); between equals, the engine's worst-case chance, else the chance itself
       const picks = [...own.picks, ...book.picks].sort((a, b) => Math.round(b.p * 100) - Math.round(a.p * 100) || (b.floor ?? b.p) - (a.floor ?? a.p)).slice(0, 4);
       return { pick: picks[0] || null, next: picks.slice(1), eligible: own.eligible + book.eligible, live: own.live + extra.length, level, record: OP_RECORD[level] || null };

@@ -15,7 +15,7 @@ import { LeagueFlag, Ring, Skeleton, TeamLogo, odds2 } from "./ui";
 import { couponText } from "../../lib/coupon-lite";
 import { LEAGUE_BY_ID } from "../../lib/leagues";
 
-const LEVELS = [["safe", "Safe", "1.25"], ["mid", "Balanced", "1.50"], ["bold", "Bold", "2.00"]];
+const LEVELS = [["ultimate", "Ultimate", "★"], ["safe", "Safe", "1.25"], ["mid", "Balanced", "1.50"], ["bold", "Bold", "2.00"]];
 const atBreak = (l) => /^HT$|half/i.test(l.live?.detail || "");
 // the feed's own clock when it has one ("45'+3'": its minute counter would say 48'), else the minute
 const clock = (l, t) => (atBreak(l) ? t("HT") : /^\d+'/.test(l.live?.detail || "") ? l.live.detail : l.live?.minute ? `${l.live.minute}'` : l.live?.detail || t("LIVE"));
@@ -111,10 +111,12 @@ function OpCote() {
   );
 }
 
-export default function LiveOpPick() {
+// onUltimate: told which pick the card shows at the Ultimate level (null: none passes; undefined:
+// the card is on another level), so that the page puts its ribbon on that same game.
+export default function LiveOpPick({ onUltimate } = {}) {
   const { t, tm, lang } = useT();
   const track = useTrack();
-  const [level, setLevel] = useState("safe");
+  const [level, setLevel] = useState("ultimate");
   const [exclude, setExclude] = useState([]);
   const [data, setData] = useState(null);
   const [shown, setShown] = useState(null); // the pick on screen
@@ -150,6 +152,7 @@ export default function LiveOpPick() {
     return () => { alive = false; clearTimeout(timer); };
   }, [level, exclude]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setTracked(false); }, [shown?.eventId, shown?.key]);
+  useEffect(() => { onUltimate?.(level !== "ultimate" || !data ? undefined : shown && !book(shown) ? { eventId: shown.eventId, key: shown.key, label: shown.label, p: shown.p, odds: shown.odds } : null); }, [level, !!data, shown?.eventId, shown?.key, shown?.p, shown?.odds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = shown, L = pick ? LEAGUE_BY_ID[pick.league] : null;
   const byBook = book(pick);
@@ -169,7 +172,7 @@ export default function LiveOpPick() {
         <span className="muted op-sub">{cote ? t("The best way to odds 2 on the next games") : t("The one best single bet in play right now")}</span>
         <span className="spacer" />
         <div className="chips op-levels" role="group" aria-label={t("Risk level")}>
-          {LEVELS.map(([id, label, from]) => <button key={id} className={`chip ${level === id ? "on" : ""}`} onClick={() => choose(id)} aria-pressed={level === id}>{t(label)}<span className="n">≈{from}+</span></button>)}
+          {LEVELS.map(([id, label, from]) => <button key={id} className={`chip ${level === id ? "on" : ""}`} onClick={() => choose(id)} aria-pressed={level === id}>{t(label)}<span className="n">{from === "★" ? from : `≈${from}+`}</span></button>)}
           <button className={`chip ${cote ? "on" : ""}`} onClick={() => choose("cote")} aria-pressed={cote}>{t("Cote 2")}<span className="n">{t("coupon")}</span></button>
         </div>
       </div>
@@ -177,7 +180,12 @@ export default function LiveOpPick() {
 
       {cote ? <OpCote /> : !data ? <Skeleton rows={1} h={150} /> : !pick ? (
         <div className="empty" style={{ padding: "26px 16px" }}>
-          {!data.live ? t("No football game is in play right now.") : !data.eligible ? (data.live === 1 ? t("The one football game in play does not qualify right now: the OP pick only comes from a game a bookmaker priced, between the 6th and the 80th minute.") : t("None of the {n} football games in play qualifies right now: the OP pick only comes from a game a bookmaker priced, between the 6th and the 80th minute.", { n: data.live })) : t("No bet in play sits in this price range right now. Try another level.")}
+          {!data.live ? t("No football game is in play right now.") : level === "ultimate" ? (
+            <>
+              {t("No bet passes every check right now: the engine does not force an ultimate pick.")}
+              <div style={{ marginTop: 10 }}><button className="btn soft sm" onClick={() => choose("safe")}>{t("See the Safe pick")}</button></div>
+            </>
+          ) : !data.eligible ? (data.live === 1 ? t("The one football game in play does not qualify right now: the OP pick only comes from a game a bookmaker priced, between the 6th and the 80th minute.") : t("None of the {n} football games in play qualifies right now: the OP pick only comes from a game a bookmaker priced, between the 6th and the 80th minute.", { n: data.live })) : t("No bet in play sits in this price range right now. Try another level.")}
           {exclude.length > 0 && <div style={{ marginTop: 10 }}><button className="btn soft sm" onClick={() => { setExclude([]); setData(null); }}><Icon name="refresh" />{t("Start over")}</button></div>}
         </div>
       ) : (
@@ -227,6 +235,7 @@ export default function LiveOpPick() {
           <p className="note" style={{ margin: "12px 0 0" }}>
             {byBook ? t("This pick comes from a second source: real bookmaker prices in play, read at {time} and refreshed every few minutes. It is not one of the engine's picks, so the replay test does not cover it. Take it on 1xBet only if the score is the same and the price is at or above the one shown.", { time: readTime(pick, lang === "fr" ? "fr-FR" : "en-GB") }) : (
               <>
+                {level === "ultimate" ? t("Ultimate: a kind of bet that proved true on replayed games, at 68% or more, on a game whose shots are counted, still 62% or more if the engine's goal rates were 15% off, and never against the bookmaker's real in-play price.") + " " : ""}
                 {rec ? t("Tested on {g} finished games replayed minute by minute: the {n} picks chosen this way won {w}% of the time (the engine had said {s}%).", { g: rec.games.toLocaleString(lang === "fr" ? "fr-FR" : "en-GB"), n: rec.picks.toLocaleString(lang === "fr" ? "fr-FR" : "en-GB"), w: pc(rec.won), s: pc(rec.said) }) + " " : ""}
                 {t("The price is an estimate (≈): no free feed carries in-play odds. Take it on 1xBet only at or above the shown odds, it moves every minute. At the fair price or better, the bet is in your favour.")}
               </>

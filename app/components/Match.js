@@ -123,16 +123,18 @@ function MatchRowInner({ ev, showLeague = false }) {
   );
 }
 
-function LiveCardInner({ ev, best = false }) {
+// bet: the engine's one best live bet for this game right now (LiveBest.js), if it has one;
+// ultimate: this game holds the ultimate live pick. The pick saved before kick-off stays below,
+// with where it stands at the current score: it is not a live pick.
+function LiveCardInner({ ev, bet = null, ultimate = false }) {
   const { t, tm, lang } = useT();
   const L = LEAGUE_BY_ID[ev.league];
   const goal = useFlash(`${ev.home.score}-${ev.away.score}`, 1600);
   const now = useNow();
-  // the locked pre-match pick shown on the card: the top pick, or the engine pick when this is the best live one
-  const tp = ev.top || (best && ev.a?.pick?.key ? { key: ev.a.pick.key, label: ev.a.pick.label, odds: ev.a.pick.odds } : null);
+  const tp = ev.top || null; // one of the day's top picks, locked before kick-off
   return (
-    <Link href={href(ev)} className={`lcard ${goal ? "goal" : ""} ${ev.top ? "top" : ""} ${best ? "best" : ""}`}>
-      {best && <span className="best-ribbon"><span className="fire" aria-hidden="true">🔥</span>{t("Best live pick")}</span>}
+    <Link href={href(ev)} className={`lcard ${goal ? "goal" : ""} ${ev.top ? "top" : ""} ${ultimate ? "best" : ""}`}>
+      {ultimate && <span className="best-ribbon"><span className="fire" aria-hidden="true">🔥</span>{t("Ultimate live pick")}</span>}
       <div className="row" style={{ gap: 8 }}>
         <span className="pill live">{liveLabel(ev, now)}</span>
         <span className="muted row" style={{ fontSize: 12, gap: 6, flexWrap: "nowrap", minWidth: 0, flex: 1 }}><LeagueFlag league={L} size={12} /><span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{leagueName(L, lang)}</span></span>
@@ -143,12 +145,17 @@ function LiveCardInner({ ev, best = false }) {
         <span className="s"><Score v={ev.home.score ?? 0} /><span className="dim"> : </span><Score v={ev.away.score ?? 0} /></span>
         <span className="t"><TeamLogo team={ev.away} size={40} /><span>{ev.away.short}</span></span>
       </div>
-      {tp ? <TopLive ev={ev} tp={tp} best={best} /> : ev.a?.pick ? (
+      {bet && (
+        <div className="live-bet" title={t("The engine's best live bet on this game right now: {x}% chance, estimated odds {o}.", { x: Math.round(bet.p * 100), o: odds2(bet.odds) })}>
+          <span className="lb-tag">{t("Live bet")}</span><b>{tm(bet.label)}</b><span className="num lb-n">{Math.round(bet.p * 100)}% · ≈{odds2(bet.odds)}</span>
+        </div>
+      )}
+      {tp ? <TopLive ev={ev} tp={tp} best={false} /> : ev.a?.pick ? (
         <div className="row" style={{ justifyContent: "space-between", fontSize: 12.5 }}>
           <span className="muted">{t("Pre-match pick")}</span>
           <b style={{ maxWidth: 150, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{tm(ev.a.pick.label)}</b>
         </div>
-      ) : <div className="muted" style={{ fontSize: 12.5 }}>{ev.sport === "soccer" ? t("Tap for live analysis") : ev.detail}</div>}
+      ) : bet ? null : <div className="muted" style={{ fontSize: 12.5 }}>{ev.sport === "soccer" ? t("Tap for live analysis") : ev.detail}</div>}
     </Link>
   );
 }

@@ -14,6 +14,9 @@ import { couponText, hitChance, product } from "../../lib/coupon-lite";
 import { LEAGUE_BY_ID } from "../../lib/leagues";
 
 const TARGETS = [[2, "Safe"], [5, "x5"], [10, "x10"], [20, "x20"], [50, "x50"], [100, "x100"]];
+// On the Live page: the live cote 2 and cote 3 only, each shown only when the games in play can
+// build it from likely bets (strict: nothing rather than a coupon short of its target).
+const COTES = [[2, "Cote 2"], [3, "Cote 3"]];
 const WHY = { closed: "no longer open", weak: "the game turned against it", short: "its price fell too low" };
 const clock = (g) => (g.sport === "soccer" ? (/^HT$|half/i.test(g.detail) ? "HT" : g.minute ? `${g.minute}'` : g.detail) : g.detail) || "LIVE";
 
@@ -25,6 +28,7 @@ export default function LiveCoupon({ compact = false }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const withGames = tab === "mine";
+  const strict = !compact, targets = strict ? COTES : TARGETS;
   const held = useRef(new Map()); // "eventId:key" → the leg as first shown { eventId, key, odds, label, home, away }
   const [note, setNote] = useState(null); // the last change: { at, gone: [{ label, home, away, why }] }
   const fresh = () => { held.current = new Map(); setNote(null); };
@@ -37,6 +41,7 @@ export default function LiveCoupon({ compact = false }) {
         const q = new URLSearchParams({ target: String(target) });
         if (exclude.length) q.set("exclude", exclude.join(","));
         if (withGames) q.set("games", "1");
+        if (strict) q.set("strict", "1");
         if (held.current.size) q.set("keep", [...held.current.values()].map((l) => `${l.eventId}:${l.key}:${l.odds}`).join(","));
         const d = await (await fetch(`/api/live-coupon?${q}`)).json();
         if (!alive) return;
@@ -76,16 +81,16 @@ export default function LiveCoupon({ compact = false }) {
       {tab === "best" ? (
         <>
           <div className="chips" style={{ margin: "4px 0 12px" }}>
-            {TARGETS.map(([x, label]) => <button key={x} className={`chip ${target === x ? "on" : ""}`} onClick={() => { fresh(); setTarget(x); setExclude([]); setData(null); }}>{x === 2 ? t(label) : label}</button>)}
+            {targets.map(([x, label]) => <button key={x} className={`chip ${target === x ? "on" : ""}`} onClick={() => { fresh(); setTarget(x); setExclude([]); setData(null); }}>{strict || x === 2 ? t(label) : label}</button>)}
           </div>
           {!c ? <Skeleton rows={3} h={56} /> : c.legs.length ? (
-            <CouponCard coupon={c} title={target === 2 ? t("Safest live coupon") : t("Live x{t}", { t: target })} compact glow={false} icon="live"
+            <CouponCard coupon={c} title={strict ? t("Cote {t} live", { t: target }) : target === 2 ? t("Safest live coupon") : t("Live x{t}", { t: target })} compact glow={false} icon="live"
               eyebrow={t("{n} games in play · refreshes every 30 s", { n: c.live }) + ` · ${chanceText(c.chance, lang)}`}
               sub={(c.reached === false ? t("Under x{t} at the current prices: too few likely bets in play, or its prices have moved.", { t: target }) + " " : "") + t("The coupon keeps the same bets until one is no longer worth taking.") + " " + (bookLeg ? t("A price without ≈ is a real bookmaker price from a second source, read at {time}: check the score and the price on 1xBet. A coupon with such a bet cannot be tracked here.", { time: bookTime }) + " " : "") + t("Live prices are estimates (≈): no free feed carries in-play odds. Take a leg on 1xBet only at or above the shown odds — they move every minute.")}
               footer={<CouponActions coupon={c} title={t("Live coupon")} extra={<button className="btn ghost" onClick={() => { fresh(); setExclude((x) => [...x, ...c.legs.map((l) => l.eventId)]); setData((cur) => (cur ? { ...cur, coupon: null } : cur)); }}><Icon name="refresh" />{t("Another combination")}</button>} />} />
           ) : (
             <div className="empty">
-              {c.live ? t("The games in play can't build x{t} right now. Try a lower target.", { t: target }) : t("No game the engine follows is in play right now.")}
+              {!c.live ? t("No game the engine follows is in play right now.") : strict ? t("No solid cote {t} in play right now: the engine does not force one.", { t: target }) : t("The games in play can't build x{t} right now. Try a lower target.", { t: target })}
               {exclude.length > 0 && <div style={{ marginTop: 10 }}><button className="btn soft sm" onClick={() => { fresh(); setExclude([]); setData(null); }}><Icon name="refresh" />{t("Start over")}</button></div>}
             </div>
           )}

@@ -10,6 +10,7 @@ import LiveCoupon from "../components/LiveCoupon";
 import LiveOpPick from "../components/LiveOpPick";
 import KickoffAlerts from "../components/KickoffAlerts";
 import { ExtraLiveCard, extraKey, extraLeague, useMoreLive } from "../components/LiveExtra";
+import { useLiveBest } from "../components/LiveBest";
 import { LeagueFlag, Skeleton } from "../components/ui";
 import { LEAGUE_BY_ID } from "../../lib/leagues";
 
@@ -21,15 +22,12 @@ export default function Live() {
   const soon = useMemo(() => events.filter((e) => e.state === "pre" && new Date(e.date) - Date.now() < 3 * 3600e3 && new Date(e.date) > Date.now() - 15 * 60e3), [events]);
   const ordered = useMemo(() => [...live].sort((a, b) => (a.top?.rank ?? 99) - (b.top?.rank ?? 99)), [live]);
   const topLive = ordered.filter((e) => e.top).length;
-  // the single best pick playing right now: the best-ranked top pick, else the likeliest priced pick
-  const bestId = useMemo(() => {
-    const top = live.filter((e) => e.top).sort((a, b) => a.top.rank - b.top.rank)[0];
-    if (top) return top.id;
-    const withPick = live.filter((e) => e.a?.pick?.key);
-    const priced = withPick.filter((e) => !e.a.pick.estimated);
-    const best = (priced.length ? priced : withPick).sort((a, b) => (b.a.pick.safe ?? b.a.pick.p ?? 0) - (a.a.pick.safe ?? a.a.pick.p ?? 0))[0];
-    return best?.id || null;
-  }, [live]);
+  // every game in play with the engine's one best live bet, and the game of the ultimate live pick
+  const lb = useLiveBest();
+  // the Ultimate card says which pick it shows: the ribbon and that game's live bet follow it
+  const [opU, setOpU] = useState(undefined);
+  const ultimateId = opU !== undefined ? opU?.eventId || null : lb.ultimate;
+  const betOf = (id) => (opU && opU.eventId === id ? { ...(lb.bets[id] || {}), ...opU } : lb.bets[id] || null);
   // which leagues are live right now, the ones holding top picks first
   const leagues = useMemo(() => {
     const m = new Map();
@@ -56,7 +54,7 @@ export default function Live() {
         <button className="tile-btn" aria-label={t("Refresh")} onClick={refresh}><Icon name="refresh" /></button>
       </Top>
 
-      <div style={{ marginBottom: 18 }}><LiveOpPick /></div>
+      <div style={{ marginBottom: 18 }}><LiveOpPick onUltimate={setOpU} /></div>
       <div style={{ marginBottom: 18 }}><KickoffAlerts /></div>
 
       {loading && !more.games.length ? <Skeleton rows={3} h={150} /> : total === 0 ? (
@@ -82,7 +80,7 @@ export default function Live() {
           <div style={{ marginBottom: 18 }}><LiveCoupon /></div>
           {topLive > 0 && <div className="top-banner">🔥 {t("{n} of the day's top picks are live — they're highlighted and shown first.", { n: topLive })}</div>}
           <div className="grid stagger" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(268px, 1fr))", marginBottom: 26, paddingTop: 8 }}>
-            {shown.map((e) => <LiveCard key={e.id} ev={e} best={e.id === bestId} />)}
+            {shown.map((e) => <LiveCard key={e.id} ev={e} bet={betOf(e.id)} ultimate={ultimateId === e.id} />)}
             {moreShown.map((g) => <ExtraLiveCard key={g.id} g={g} at={more.at} pricesAt={more.pricesAt} />)}
           </div>
         </>

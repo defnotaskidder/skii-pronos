@@ -10,6 +10,10 @@
 //        and the OP pick chosen with and without them.
 // op:    the OP live pick as a visitor would have seen it, every five minutes from the real
 //        kick-off times, with the statistics (the numbers on the card, OP_RECORD in lib/livecoupon.js).
+//        Add "test" for the half kept aside only, level names (ultimate safe mid bold) for those only.
+// kinds: every bet the engine could offer, by kind and by what it needs: said against won on each
+//        half of the games (the kinds weakPick leaves out).
+// best:  every game's one best live bet (gameBests) and the live cote 2 and cote 3 (strict coupons).
 // shape: is the number of goals still to come spread like a Poisson count? (LIVE_TUNE.trials)
 // rates: each side's scoring rate minute by minute, by the time since the last goal, the goals
 //        already scored, the lead and the part of the game (LIVE_TUNE.chain).
@@ -19,7 +23,7 @@
 // line, as a restarted server does (lib/board.js restoreLive).
 import fs from "node:fs";
 import { liveAnalyse, fitGoals, LIVE_TUNE, goalShare } from "../../lib/model.js";
-import { liveMarkets, bestLivePicks } from "../../lib/livecoupon.js";
+import { liveMarkets, bestLivePicks, gameBests, buildLiveCoupon } from "../../lib/livecoupon.js";
 import { won, loadGames } from "./livelib.mjs";
 
 const MODE = process.argv[2] || "fit";
@@ -265,10 +269,11 @@ if (MODE === "op") {
   const clockAt = (el) => (el < 1 ? null : el <= 45 ? Math.ceil(el) : el <= 47 ? 45 : el <= 62 ? "HT" : el <= 62 + 45 ? 45 + Math.ceil(el - 62) : null);
   const STEP = 5 * 60e3, SPAN = 110 * 60e3;
   const fam = (k) => (/^[12]$/.test(k) ? "win" : k === "X" ? "draw" : /^(1X|X2)$/.test(k) ? "side or draw" : k === "12" ? "no draw" : /^O/.test(k) ? "over" : /^U/.test(k) ? "under" : k === "BTTS_Y" ? "btts yes" : k === "BTTS_N" ? "btts no" : "team scores again");
-  for (const [name, set] of [["TEST half (the shots setting was fitted on the other half)", test], ["ALL games", games]]) {
+  for (const [name, set] of [["TEST half (the shots setting was fitted on the other half)", test], ...(process.argv.includes("test") ? [] : [["ALL games", games]])]) {
     const list = set.map((g) => ({ g, kick: Date.parse(g.date) })).filter((x) => Number.isFinite(x.kick)).sort((a, b) => a.kick - b.kick), byId = new Map(list.map((x) => [x.g.id, x.g]));
     console.log(`\n-- ${name}: ${list.length} games, ${new Date(list[0].kick).toISOString().slice(0, 10)} to ${new Date(list[list.length - 1].kick).toISOString().slice(0, 10)}`);
-    for (const level of ["safe", "mid", "bold"]) for (const withStats of process.argv.includes("both") ? [true, false] : [true]) { // "both": also without the statistics
+    const LEVELS = ["ultimate", "safe", "mid", "bold"], asked = LEVELS.filter((l) => process.argv.includes(l)); // name levels on the command line to replay only those
+    for (const level of asked.length ? asked : LEVELS) for (const withStats of process.argv.includes("both") ? [true, false] : [true]) { // "both": also without the statistics
       const shown = []; let lo = 0, moments = 0;
       for (let T = list[0].kick; T <= list[list.length - 1].kick + SPAN; T += STEP) {
         while (lo < list.length && list[lo].kick + SPAN < T) lo++;
@@ -287,7 +292,7 @@ if (MODE === "op") {
       const first = new Map(); for (const x of shown) { const id = x.g.id + "|" + x.key; if (!first.has(id)) first.set(id, x); }
       const u = [...first.values()], byg = new Map(); for (const r of u) byg.set(r.g.id, (byg.get(r.g.id) || 0) + (r.y - r.p));
       const said = sum(u, (r) => r.p) / u.length, wonRate = sum(u, (r) => r.y) / u.length, se = Math.sqrt(sum([...byg.values()], (x) => x * x)) / u.length;
-      console.log(`  ${level.padEnd(5)} ${withStats ? "with the statistics   " : "without the statistics"} | moments ${moments} | distinct picks ${u.length} on ${byg.size} games | said ${(100 * said).toFixed(1)} → won ${(100 * wonRate).toFixed(1)} (gap ${(100 * (wonRate - said) >= 0 ? "+" : "")}${(100 * (wonRate - said)).toFixed(1)} ±${(100 * se).toFixed(1)})${withStats ? ` | OP_RECORD: { games: ${byg.size}, picks: ${u.length}, said: ${said.toFixed(3)}, won: ${wonRate.toFixed(3)} }` : ""}`);
+      console.log(`  ${level.padEnd(8)} ${withStats ? "with the statistics   " : "without the statistics"} | moments ${moments} | distinct picks ${u.length} on ${byg.size} games | said ${(100 * said).toFixed(1)} → won ${(100 * wonRate).toFixed(1)} (gap ${(100 * (wonRate - said) >= 0 ? "+" : "")}${(100 * (wonRate - said)).toFixed(1)} ±${(100 * se).toFixed(1)})${withStats ? ` | OP_RECORD: { games: ${byg.size}, picks: ${u.length}, said: ${said.toFixed(3)}, won: ${wonRate.toFixed(3)} }` : ""}`);
       if (withStats) { const by = {}; for (const x of u) (by[fam(x.key)] = by[fam(x.key)] || []).push(x); console.log("      what it picked: " + Object.entries(by).sort((a, b) => b[1].length - a[1].length).map(([f, l]) => `${f} ${l.length} (${(100 * sum(l, (x) => x.y) / l.length).toFixed(0)}% won, said ${(100 * sum(l, (x) => x.p) / l.length).toFixed(0)}%)`).join(" · ")); }
     }
   }
@@ -444,4 +449,86 @@ if (MODE === "rates") {
   const all = (k) => ({ E: (total[k + "1"]?.E || 0) + (total[k + "2"]?.E || 0), G: (total[k + "1"]?.G || 0) + (total[k + "2"]?.G || 0) });
   console.log("both train halves together: " + STATES.map((k) => `${k} ×${(all(k).G / all(k).E).toFixed(3)}`).join(" | "));
   console.log("  for lib/model.js LIVE_TUNE.chain: { " + STATES.map((k) => `${k}: ${(all(k).G / all(k).E).toFixed(2)}`).join(", ") + " }");
+}
+
+// kinds: every bet the engine could offer as a pick (estimated price 1.25 to 2.00), by kind of
+// bet and by what it needs from the rest of the game: what it said against how often it won, on
+// each half of the games. A kind that wins clearly less often than it says on both halves is
+// not offered as a pick (lib/livecoupon.js weakPick).
+if (MODE === "kinds") {
+  const sitOf = (key, hs, as) => {
+    const lead = hs - as, tot = hs + as; let x;
+    const side = (l) => (l >= 2 ? "leading by 2+" : l === 1 ? "leading by 1" : l === 0 ? "level" : "behind");
+    if (key === "1" || key === "2") return "win, " + side(key === "1" ? lead : -lead);
+    if (key === "1X" || key === "X2") return "side or draw, " + side(key === "1X" ? lead : -lead);
+    if (key === "12") return "no draw, " + (lead === 0 ? "level now" : Math.abs(lead) === 1 ? "one goal between them" : "two or more between them");
+    if (key === "X") return "draw";
+    if ((x = key.match(/^O(\d+(?:\.\d+)?)$/))) { const need = Math.floor(+x[1]) + 1 - tot; return "over, needs " + (need <= 1 ? "1 goal" : "2+ goals"); }
+    if ((x = key.match(/^U(\d+(?:\.\d+)?)$/))) { const room = Math.floor(+x[1]) - tot; return "under, " + (room <= 0 ? "no goal allowed" : room === 1 ? "one goal allowed" : "2+ goals allowed"); }
+    if ((x = key.match(/^([HA])O/))) return "side scores again, " + side(x[1] === "H" ? lead : -lead);
+    if (key === "BTTS_Y") return "both score: yes, " + (hs === 0 && as === 0 ? "neither has" : "one has");
+    if (key === "BTTS_N") return "both score: no, " + (hs === 0 && as === 0 ? "neither has" : "one has");
+    return key;
+  };
+  const cells = new Map();
+  const add = (k, half, p, y, id) => { const c = cells.get(k) || { tr: { n: 0, p: 0, y: 0, by: new Map() }, te: { n: 0, p: 0, y: 0, by: new Map() } }; const h = c[half]; h.n++; h.p += p; h.y += y; h.by.set(id, (h.by.get(id) || 0) + y - p); cells.set(k, c); };
+  for (const g of games) for (const at of [10, 20, 30, 40, "HT", 50, 60, 70, 80]) {
+    const ev = stateAt(g, at), L = liveAnalyse(ev, g.pre);
+    if (!L?.probs) continue;
+    const half = isTrain(g) ? "tr" : "te", when = at === "HT" ? "HT" : at <= 45 ? "1st half" : at <= 60 ? "46-60'" : "61-80'";
+    for (const m of liveMarkets(ev, L)) {
+      const odds = (1 / m.p) / 1.07; if (!(odds >= 1.25 && odds < 2)) continue;
+      const y = won(m.key, g.hs, g.as) ? 1 : 0, band = odds < 1.5 ? "≈1.25-1.50" : "≈1.50-2.00", sit = sitOf(m.key, ev.home.score, ev.away.score);
+      add(sit, half, m.p, y, g.id); add(sit + " | " + band, half, m.p, y, g.id); add(sit + " | " + when, half, m.p, y, g.id);
+    }
+  }
+  const line = (h) => (h.n ? `said ${(100 * h.p / h.n).toFixed(1)} → won ${(100 * h.y / h.n).toFixed(1)} (${(100 * (h.y - h.p) / h.n >= 0 ? "+" : "")}${(100 * (h.y - h.p) / h.n).toFixed(1)} ±${(100 * Math.sqrt(sum([...h.by.values()], (x) => x * x)) / h.n).toFixed(1)}, ${h.n})` : "none");
+  const keys = [...cells.keys()].sort();
+  console.log("\nkind of bet, what it needs | train half | test half   (bets the engine could offer at an estimated price of 1.25 to 2.00)");
+  for (const k of keys) { const c = cells.get(k); if (c.tr.n + c.te.n < 400) continue; const gap = (h) => (h.n ? (h.y - h.p) / h.n : 0), flag = gap(c.tr) < -0.02 && gap(c.te) < -0.02 ? "  <-- weak on both halves" : gap(c.tr) > 0.02 && gap(c.te) > 0.02 ? "  (better than said on both)" : ""; console.log(`${k.includes("|") ? "      " : "  "}${k.padEnd(k.includes("|") ? 52 : 56)} ${line(c.tr)} | ${line(c.te)}${flag}`); }
+}
+
+// best: what every game in play is given (its one best live bet, lib/livecoupon.js gameBests) and
+// the live cote 2 and cote 3 (buildLiveCoupon, strict), on the half of the games kept aside.
+if (MODE === "best") {
+  const pc = (x) => (100 * x).toFixed(1);
+  const cal = (list) => { const by = new Map(); for (const r of list) by.set(r.id, (by.get(r.id) || 0) + r.y - r.p); return `said ${pc(sum(list, (r) => r.p) / list.length)} → won ${pc(sum(list, (r) => r.y) / list.length)} (±${pc(Math.sqrt(sum([...by.values()], (x) => x * x)) / list.length)}, ${list.length})`; };
+  const fam = (k) => (/^[12]$/.test(k) ? "win" : /^(1X|X2)$/.test(k) ? "side or draw" : /^O/.test(k) ? "over" : /^U/.test(k) ? "under" : k === "BTTS_Y" ? "both score" : "side scores again");
+  for (const [name, set] of [["TEST half", test], ["TRAIN half", train]]) {
+    // each game at nine moments: the bet it is given
+    const rows = []; let states = 0;
+    for (const g of set) for (const at of [10, 20, 30, 40, "HT", 50, 60, 70, 80]) {
+      const ev = stateAt(g, at); states++;
+      const b = gameBests([{ ev, analysis: g.pre }]).games[g.id]?.best;
+      if (b) rows.push({ id: g.id, at, key: b.key, p: b.p, y: won(b.key, g.hs, g.as) ? 1 : 0 });
+    }
+    console.log(`\n-- ${name}: every game's best live bet, at nine moments of the game: a bet for ${pc(rows.length / states)}% of the moments | ${cal(rows)}`);
+    console.log("   by chance: " + [[0.55, 0.62], [0.62, 0.68], [0.68, 0.76]].map(([a, b]) => `${Math.round(a * 100)}–${Math.round(b * 100)}%: ${cal(rows.filter((r) => r.p >= a && r.p < b))}`).join(" | "));
+    const by = {}; for (const r of rows) (by[fam(r.key)] = by[fam(r.key)] || []).push(r);
+    console.log("   by kind: " + Object.entries(by).sort((a, b) => b[1].length - a[1].length).map(([k, l]) => `${k} ${cal(l)}`).join(" | "));
+    if (name !== "TEST half") continue;
+    // the live cote 2 and cote 3 as a visitor would have found them, every ten minutes
+    const list = set.map((g) => ({ g, kick: Date.parse(g.date) })).filter((x) => Number.isFinite(x.kick)).sort((a, b) => a.kick - b.kick), byId = new Map(list.map((x) => [x.g.id, x.g]));
+    const clockAt = (el) => (el < 1 ? null : el <= 45 ? Math.ceil(el) : el <= 47 ? 45 : el <= 62 ? "HT" : el <= 62 + 45 ? 45 + Math.ceil(el - 62) : null);
+    const STEP = 10 * 60e3, SPAN = 110 * 60e3;
+    for (const target of [2, 3]) {
+      const seen = new Map(); let lo = 0, moments = 0, withOne = 0, legs = 0;
+      for (let T = list[0].kick; T <= list[list.length - 1].kick + SPAN; T += STEP) {
+        while (lo < list.length && list[lo].kick + SPAN < T) lo++;
+        if (lo >= list.length) break;
+        if (list[lo].kick > T) { T += Math.floor((list[lo].kick - T) / STEP) * STEP; if (list[lo].kick > T) continue; }
+        const rows2 = [];
+        for (let i = lo; i < list.length && list[i].kick <= T; i++) { const at = clockAt((T - list[i].kick) / 60e3); if (at !== null) rows2.push({ ev: stateAt(list[i].g, at), analysis: list[i].g.pre }); }
+        if (!rows2.length) continue;
+        moments++;
+        const c = buildLiveCoupon(rows2, { target, strict: true, maxLegs: 4 });
+        if (!c.legs.length) continue;
+        withOne++; legs += c.legs.length;
+        const id = c.legs.map((l) => l.eventId + ":" + l.key).sort().join("|");
+        if (!seen.has(id)) seen.set(id, { id: c.legs[0].eventId, p: c.legs.reduce((a, l) => a * l.p, 1), odds: c.odds, y: c.legs.every((l) => { const g = byId.get(l.eventId); return won(l.key, g.hs, g.as); }) ? 1 : 0 });
+      }
+      const u = [...seen.values()];
+      console.log(`   live cote ${target}: a coupon at ${pc(withOne / moments)}% of the moments with football in play (${(legs / (withOne || 1)).toFixed(1)} legs on average) | distinct coupons: ${u.length ? cal(u) : "none"} | average ≈odds ${(sum(u, (r) => r.odds) / (u.length || 1)).toFixed(2)}`);
+    }
+  }
 }
